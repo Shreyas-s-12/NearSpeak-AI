@@ -1,9 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
-  Mic, 
-  MicOff, 
-  Trash2, 
   ArrowLeft, 
   Globe, 
   AlertCircle,
@@ -14,9 +11,12 @@ import {
   Plus,
   X,
   MessageSquare,
-  LogOut
+  LogOut,
+  Play,
+  Zap,
+  Navigation
 } from 'lucide-react';
-import { startSpeechRecognition, stopSpeechRecognition, speakText, loadVoices, getVoiceDebugInfo, hasNativeVoice, isSpeaking as checkSpeaking } from '../utils/speech';
+import { speakText, loadVoices, getVoiceDebugInfo, hasNativeVoice, isSpeaking as checkSpeaking } from '../utils/speech';
 import { getIndianLanguages, getInternationalLanguages } from '../utils/language';
 import { onAuthChange, signOutUser, auth } from '../utils/firebase';
 import { generateGoogleSpeech, playBase64Audio } from '../utils/googleTTS';
@@ -24,16 +24,22 @@ import { generateGoogleSpeech, playBase64Audio } from '../utils/googleTTS';
 function Patient() {
   const navigate = useNavigate();
   
+  // Debug log
+  console.log('Patient loaded successfully');
+  
   // Settings from localStorage
   const [selectedLanguage, setSelectedLanguage] = useState(localStorage.getItem('language') || 'en-US');
   const [voiceType, setVoiceType] = useState(localStorage.getItem('voice') || 'female');
+  const [voiceTone, setVoiceTone] = useState(localStorage.getItem('tone') || 'calm');
+  const [voiceRecordings, setVoiceRecordings] = useState(() => {
+    const saved = localStorage.getItem('voiceRecordings');
+    return saved ? JSON.parse(saved) : null;
+  });
   const [autoDispatch, setAutoDispatch] = useState(localStorage.getItem('autoDispatch') === 'true');
   const [autoTriggerTimeout, setAutoTriggerTimeout] = useState(parseInt(localStorage.getItem('autoTriggerTimeout')) || 20);
   const [useGoogleCloudTTS, setUseGoogleCloudTTS] = useState(localStorage.getItem('useGoogleCloudTTS') === 'true');
   
   // State
-  const [isListening, setIsListening] = useState(false);
-  const [transcript, setTranscript] = useState('');
   const [inputText, setInputText] = useState('');
   const [showLanguageDropdown, setShowLanguageDropdown] = useState(false);
   const [indianLanguages] = useState(getIndianLanguages());
@@ -43,7 +49,10 @@ function Patient() {
   const [location, setLocation] = useState(null);
   const [locationError, setLocationError] = useState('');
   const [emergencyTriggered, setEmergencyTriggered] = useState(false);
+  const [gestureDetected, setGestureDetected] = useState(null);
   const [activityStatus, setActivityStatus] = useState('Monitoring');
+  const [isOnline, setIsOnline] = useState(true);
+  const [offlineQueue, setOfflineQueue] = useState([]);
   const [newPhrase, setNewPhrase] = useState('');
   const [savedPhrases, setSavedPhrases] = useState([]);
   const [voiceWarning, setVoiceWarning] = useState('');
@@ -52,6 +61,9 @@ function Patient() {
   const [motionSensitivity, setMotionSensitivity] = useState(localStorage.getItem('motionSensitivity') || 'medium');
   const [motionAutoTrigger, setMotionAutoTrigger] = useState(localStorage.getItem('motionAutoTrigger') !== 'false');
   const [motionDelay, setMotionDelay] = useState(parseInt(localStorage.getItem('motionDelay')) || 5);
+  
+  // Demo mode state
+  const [demoMode, setDemoMode] = useState(false);
   
   // Timer refs
   const autoDispatchTimerRef = useRef(null);
@@ -72,7 +84,116 @@ function Patient() {
     // Load saved phrases
     const phrases = JSON.parse(localStorage.getItem('savedPhrases') || '[]');
     setSavedPhrases(phrases);
+    
+    // Load offline queue from localStorage
+    const queue = JSON.parse(localStorage.getItem('offlineQueue') || '[]');
+    setOfflineQueue(queue);
   }, []);
+
+  // Monitor online/offline status
+  useEffect(() => {
+    // Set initial state
+    if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
+      setIsOnline(navigator.onLine);
+      
+      const handleOnline = () => {
+        setIsOnline(true);
+        // Sync queued messages when back online
+        syncOfflineQueue();
+      };
+      
+      const handleOffline = () => {
+        setIsOnline(false);
+      };
+      
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('offline', handleOffline);
+      
+      return () => {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('offline', handleOffline);
+      };
+    }
+  }, []);
+
+  // Sync offline queue to backend when online
+  const syncOfflineQueue = useCallback(async () => {
+    if (!sessionId || offlineQueue.length === 0) return;
+    
+    const queue = JSON.parse(localStorage.getItem('offlineQueue') || '[]');
+    if (queue.length === 0) return;
+    
+    // Try to send each queued message
+    const remainingQueue = [];
+    
+    for (const item of queue) {
+      try {
+        if (item.type === 'location') {
+          await fetch('/api/location', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId: item.sessionId,
+              latitude: item.latitude,
+              longitude: item.longitude
+            })
+          });
+        } else if (item.type === 'emergency') {
+          await fetch('/api/emergency', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sessionId: item.sessionId,
+              type: item.emergencyType,
+              message: item.message,
+              location: item.location
+            })
+          });
+        }
+      } catch (error) {
+        // Keep failed items in queue
+        remainingQueue.push(item);
+      }
+    }
+    
+    // Update queue
+    setOfflineQueue(remainingQueue);
+    localStorage.setItem('offlineQueue', JSON.stringify(remainingQueue));
+  }, [sessionId, offlineQueue]);
+
+  // Add item to offline queue
+  const addToOfflineQueue = useCallback((item) => {
+    const newQueue = [...offlineQueue, { ...item, timestamp: Date.now() }];
+    setOfflineQueue(newQueue);
+    localStorage.setItem('offlineQueue', JSON.stringify(newQueue));
+  }, [offlineQueue]);
+
+  // Track patient activity for guardian insights
+  const trackActivity = useCallback((type) => {
+    if (!sessionId) return;
+    
+    const today = new Date().toDateString();
+    const activityKey = `patientActivity_${sessionId}`;
+    const stored = JSON.parse(localStorage.getItem(activityKey) || '{}');
+    
+    // Initialize today if needed
+    if (!stored[today]) {
+      stored[today] = {
+        messages: 0,
+        locationUpdates: 0,
+        emergencies: 0,
+        lastActive: null
+      };
+    }
+    
+    // Update activity based on type
+    if (type === 'message') stored[today].messages++;
+    if (type === 'location') stored[today].locationUpdates++;
+    if (type === 'emergency') stored[today].emergencies++;
+    stored[today].lastActive = new Date().toISOString();
+    
+    localStorage.setItem(activityKey, JSON.stringify(stored));
+  }, [sessionId]);
 
   // Listen for Firebase auth state changes
   useEffect(() => {
@@ -106,30 +227,59 @@ function Patient() {
   useEffect(() => {
     const lang = localStorage.getItem('language');
     const voice = localStorage.getItem('voice');
+    const tone = localStorage.getItem('tone');
     const auto = localStorage.getItem('autoDispatch');
     const autoTime = localStorage.getItem('autoTriggerTimeout');
     const sens = localStorage.getItem('motionSensitivity');
     const autoTrig = localStorage.getItem('motionAutoTrigger');
     const delay = localStorage.getItem('motionDelay');
     const googleTTS = localStorage.getItem('useGoogleCloudTTS');
+    const savedRecordings = localStorage.getItem('voiceRecordings');
     
     if (lang) setSelectedLanguage(lang);
     if (voice) setVoiceType(voice);
+    if (tone) setVoiceTone(tone);
     if (auto) setAutoDispatch(auto === 'true');
     if (autoTime) setAutoTriggerTimeout(parseInt(autoTime));
     if (sens) setMotionSensitivity(sens);
     if (autoTrig) setMotionAutoTrigger(autoTrig !== 'false');
     if (delay) setMotionDelay(parseInt(delay));
     if (googleTTS) setUseGoogleCloudTTS(googleTTS === 'true');
+    if (savedRecordings) setVoiceRecordings(JSON.parse(savedRecordings));
     
     // Load voices for speech synthesis
     loadVoices();
   }, []);
 
-  // Get location
+  // Send location to backend
+  const sendLocationToBackend = useCallback(async (locationData) => {
+    if (!sessionId) return;
+    
+    try {
+      await fetch('/api/location', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: sessionId,
+          latitude: locationData.lat,
+          longitude: locationData.lng
+        })
+      });
+      
+      // Track location update for activity insights
+      trackActivity('location');
+    } catch (error) {
+      console.error('Error sending location to backend:', error);
+    }
+  }, [sessionId, trackActivity]);
+
+  // Get location using watchPosition for live tracking
   const getLocation = useCallback(() => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      // Use watchPosition for continuous tracking
+      navigator.geolocation.watchPosition(
         (position) => {
           const newLocation = {
             lat: position.coords.latitude,
@@ -139,18 +289,26 @@ function Patient() {
           setLocation(newLocation);
           setLocationError('');
           
-          // Store location in localStorage for guardian to access
+          // Store location in localStorage for guardian to access (fallback)
           localStorage.setItem('patientLocation', JSON.stringify(newLocation));
+          
+          // Send location to backend for live tracking
+          sendLocationToBackend(newLocation);
         },
         (error) => {
           setLocationError('Unable to get location');
           console.error('Location error:', error);
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 5000
         }
       );
     } else {
       setLocationError('Geolocation not supported');
     }
-  }, []);
+  }, [sendLocationToBackend]);
 
   // Get location on mount and periodically
   useEffect(() => {
@@ -159,65 +317,93 @@ function Patient() {
     return () => clearInterval(locationInterval);
   }, [getLocation]);
 
-  // Cleanup function for speech recognition
+  // Cleanup function
   useEffect(() => {
-    return () => {
-      if (isListening) {
-        stopSpeechRecognition();
-      }
-      if (autoDispatchTimerRef.current) {
-        clearTimeout(autoDispatchTimerRef.current);
-      }
-    };
+    if (autoDispatchTimerRef.current) {
+      clearTimeout(autoDispatchTimerRef.current);
+    }
   }, []);
 
-  // Motion-based fall detection
+  // Motion-based gesture detection (shake & tilt)
   useEffect(() => {
-    // Get threshold based on sensitivity
-    const getThreshold = () => {
-      switch (motionSensitivity) {
-        case 'low': return 30;
-        case 'medium': return 20;
-        case 'high': return 15;
-        default: return 20;
-      }
-    };
-
+    // Gesture configuration
+    const GESTURE_COOLDOWN = 3000; // 3 seconds between gestures
+    const SHAKE_THRESHOLD = 25; // acceleration threshold for shake
+    const TILT_THRESHOLD = 15; // degrees threshold for tilt
+    
+    // Tracking for gesture detection
+    let lastGestureTime = 0;
+    let lastX = null;
+    let shakeCount = 0;
+    let lastAccelTime = 0;
+    
     const handleMotion = (event) => {
-      // Check if in cooldown period
-      if (motionCooldownRef.current) return;
-
-      const acc = event.acceleration || {};
-      const x = Math.abs(acc.x || 0);
-      const y = Math.abs(acc.y || 0);
-      const z = Math.abs(acc.z || 0);
+      const now = Date.now();
       
-      // Calculate total acceleration
-      const totalAcceleration = x + y + z;
+      // Check cooldown
+      if (now - lastGestureTime < GESTURE_COOLDOWN) return;
       
-      // Check if exceeds threshold (potential fall)
-      if (totalAcceleration > getThreshold()) {
-        if (motionAutoTrigger) {
-          // Auto trigger after delay
-          setTimeout(() => {
-            triggerEmergency();
-          }, motionDelay * 1000);
+      // Get acceleration data including gravity (for tilt detection)
+      const acc = event.accelerationIncludingGravity || {};
+      const x = acc.x || 0;
+      const y = acc.y || 0;
+      const z = acc.z || 0;
+      
+      // Shake detection: rapid acceleration changes
+      const totalAccel = Math.abs(x) + Math.abs(y) + Math.abs(z);
+      if (totalAccel > SHAKE_THRESHOLD) {
+        if (now - lastAccelTime < 500) {
+          shakeCount++;
+          if (shakeCount >= 3) {
+            // Shake detected - "Help me"
+            triggerGesture('shake', 'Help me');
+            lastGestureTime = now;
+            shakeCount = 0;
+          }
         } else {
-          // Show confirmation modal
-          setPendingEmergency(true);
-          setShowMotionModal(true);
+          shakeCount = 1;
         }
-        
-        // Set cooldown to prevent repeated triggers
-        motionCooldownRef.current = true;
-        setTimeout(() => {
-          motionCooldownRef.current = false;
-        }, 5000);
+        lastAccelTime = now;
       }
+      
+      // Tilt detection: sustained tilt in one direction
+      if (lastX !== null) {
+        const tiltDelta = x - lastX;
+        
+        // Tilt left: x < -15 (lean phone to left)
+        if (x < -TILT_THRESHOLD) {
+          triggerGesture('tilt_left', 'I need water');
+          lastGestureTime = now;
+        }
+        // Tilt right: x > 15 (lean phone to right)
+        else if (x > TILT_THRESHOLD) {
+          triggerGesture('tilt_right', 'I need food');
+          lastGestureTime = now;
+        }
+      }
+      
+      lastX = x;
     };
-
-    // Check if DeviceMotionEvent is available
-    if (typeof DeviceMotionEvent !== 'undefined') {
+    
+    // Function to handle detected gesture
+    const triggerGesture = (type, message) => {
+      // Show gesture feedback
+      setGestureDetected({ type, message });
+      
+      // Clear after 2 seconds
+      setTimeout(() => setGestureDetected(null), 2000);
+      
+      // Speak the message - use the function directly
+      if (typeof speakMessage === 'function') {
+        speakMessage(message);
+      }
+      
+      // Track activity
+      trackActivity('message');
+    };
+    
+    // Check if DeviceMotionEvent is available and window exists
+    if (typeof window !== 'undefined' && typeof DeviceMotionEvent !== 'undefined') {
       // Request permission for iOS 13+
       if (typeof DeviceMotionEvent.requestPermission === 'function') {
         DeviceMotionEvent.requestPermission()
@@ -231,11 +417,13 @@ function Patient() {
         window.addEventListener('devicemotion', handleMotion);
       }
     }
-
+    
     return () => {
-      window.removeEventListener('devicemotion', handleMotion);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('devicemotion', handleMotion);
+      }
     };
-  }, [motionSensitivity, motionAutoTrigger, motionDelay]);
+  }, []);
 
   // Auto dispatch effect
   useEffect(() => {
@@ -298,7 +486,7 @@ function Patient() {
 
   // Helper function for browser TTS
   const speakWithBrowserTTS = (text) => {
-    if ('speechSynthesis' in window) {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       // Check if native voice available
       const hasNative = hasNativeVoice(selectedLanguage);
       let warning = '';
@@ -309,7 +497,7 @@ function Patient() {
         setTimeout(() => setVoiceWarning(''), 3000);
       }
 
-      speakText(text, selectedLanguage, voiceType, {
+      speakText(text, selectedLanguage, voiceType, voiceTone, voiceRecordings, {
         onStart: () => setIsSpeaking(true),
         onEnd: () => setIsSpeaking(false),
         onError: () => setIsSpeaking(false)
@@ -317,52 +505,65 @@ function Patient() {
     }
   };
 
-  // Handle speech recognition
-  const handleStartListening = () => {
-    setIsListening(true);
-    startSpeechRecognition(selectedLanguage, (result) => {
-      setTranscript(prev => prev + ' ' + result);
-    });
-  };
-
-  const handleStopListening = () => {
-    setIsListening(false);
-    stopSpeechRecognition();
-  };
-
   const handleClear = () => {
-    setTranscript('');
     setInputText('');
   };
 
-  // Trigger emergency alert
-  const triggerEmergency = useCallback(() => {
+  // Trigger emergency alert (fall detection or manual)
+  const triggerEmergency = useCallback(async (type = 'manual', message = null) => {
     setEmergencyTriggered(true);
+    
+    const emergencyMessage = message || 'Emergency alert triggered';
+    const emergencyType = type; // 'fall_detected' or 'manual'
     
     const emergencyData = {
       sessionId,
-      type: 'emergency',
-      message: 'Emergency alert triggered - possible fall detected',
+      type: emergencyType,
+      message: emergencyMessage,
       timestamp: new Date().toISOString(),
       location: location
     };
     
-    // Store emergency for guardian
-    const emergencies = JSON.parse(localStorage.getItem('emergencies') || '[]');
-    emergencies.push(emergencyData);
-    localStorage.setItem('emergencies', JSON.stringify(emergencies));
+    // Store emergency for guardian (localStorage fallback)
+    const storedEmergencies = JSON.parse(localStorage.getItem('emergencies') || '[]');
+    storedEmergencies.push(emergencyData);
+    localStorage.setItem('emergencies', JSON.stringify(storedEmergencies));
+    
+    // Track emergency for activity insights
+    trackActivity('emergency');
+    
+    // Send to backend for live tracking
+    try {
+      await fetch('/api/emergency', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: sessionId,
+          type: emergencyType,
+          message: emergencyMessage,
+          location: location ? {
+            lat: location.lat,
+            lng: location.lng
+          } : null
+        })
+      });
+    } catch (error) {
+      console.error('Error sending emergency to backend:', error);
+    }
     
     // Speak emergency message
     speakMessage('Emergency! I need help!');
     
     setTimeout(() => setEmergencyTriggered(false), 5000);
-  }, [sessionId, location, speakMessage]);
+  }, [sessionId, location, speakMessage, trackActivity]);
 
   // Handle confirmed emergency from modal
   const handleConfirmEmergency = () => {
     setShowMotionModal(false);
     setPendingEmergency(false);
-    triggerEmergency();
+    triggerEmergency('fall_detected', 'Fall detected - possible emergency');
   };
 
   // Handle cancel emergency from modal
@@ -371,17 +572,12 @@ function Patient() {
     setPendingEmergency(false);
   };
 
-  const handleSpeak = () => {
-    if (transcript) {
-      speakMessage(transcript);
-      setTranscript('');
-    }
-  };
-
   const handleManualSend = () => {
     if (inputText.trim()) {
       speakMessage(inputText);
       setInputText('');
+      // Track activity for guardian insights
+      trackActivity('message');
       // Clear auto dispatch timer when user manually sends
       if (autoDispatchTimerRef.current) {
         clearTimeout(autoDispatchTimerRef.current);
@@ -401,12 +597,38 @@ function Patient() {
 
   const handlePlayPhrase = (phrase) => {
     speakMessage(phrase);
+    // Track activity for guardian insights
+    trackActivity('message');
   };
 
   const handleDeletePhrase = (index) => {
     const updatedPhrases = savedPhrases.filter((_, i) => i !== index);
     setSavedPhrases(updatedPhrases);
     localStorage.setItem('savedPhrases', JSON.stringify(updatedPhrases));
+  };
+
+  // Demo mode functions - for hackathon presentations
+  const simulateFall = () => {
+    // Simulate fall detection by manually triggering emergency
+    triggerEmergency('fall_detected', 'Demo: Fall detected');
+  };
+
+  const simulateLocation = () => {
+    // Simulate location update with random coordinates
+    const mockLocation = {
+      lat: 12.9716 + (Math.random() - 0.5) * 0.01,
+      lng: 77.5946 + (Math.random() - 0.5) * 0.01,
+      timestamp: new Date().toISOString()
+    };
+    setLocation(mockLocation);
+    localStorage.setItem('patientLocation', JSON.stringify(mockLocation));
+    sendLocationToBackend(mockLocation);
+    trackActivity('location');
+  };
+
+  const simulateEmergency = () => {
+    // Simulate manual emergency trigger
+    triggerEmergency('manual', 'Demo: Emergency button pressed');
   };
 
   return (
@@ -429,6 +651,13 @@ function Patient() {
                 <MapPin className="w-4 h-4 text-gray-600 dark:text-gray-400" />
               </div>
             )}
+            <button
+              onClick={() => setDemoMode(!demoMode)}
+              className={`p-2 rounded-xl transition-colors ${demoMode ? 'bg-black dark:bg-white text-white dark:text-black' : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-400'}`}
+              title="Demo Mode"
+            >
+              <Zap className="w-5 h-5" />
+            </button>
             <button
               onClick={handleSignOut}
               className="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl transition-colors"
@@ -456,12 +685,61 @@ function Patient() {
             <span className={`text-xs ${emergencyTriggered ? 'text-red-500 font-semibold' : 'text-gray-500 dark:text-gray-400'}`}>
               {emergencyTriggered ? 'EMERGENCY' : activityStatus}
             </span>
+            {/* Gesture feedback indicator */}
+            {gestureDetected && (
+              <span className="text-xs text-blue-500 font-medium animate-pulse">
+                → {gestureDetected.message}
+              </span>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Content */}
       <main className="flex-1 px-6 py-6 flex flex-col gap-6 overflow-y-auto">
+        
+        {/* Demo Mode Panel */}
+        {demoMode && (
+          <div className="bg-black dark:bg-white rounded-2xl p-4 animate-in fade-in slide-in-from-top-2">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="font-semibold text-white dark:text-black">
+                🎯 Demo Mode
+              </h3>
+              <button 
+                onClick={() => setDemoMode(false)}
+                className="p-1 hover:bg-gray-800 dark:hover:bg-gray-200 rounded-full"
+              >
+                <X className="w-4 h-4 text-white dark:text-black" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-300 dark:text-gray-600 mb-3">
+              Simulate scenarios for demo
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                onClick={simulateFall}
+                className="flex flex-col items-center gap-1 p-3 bg-red-500 hover:bg-red-600 rounded-xl transition-all active:scale-95"
+              >
+                <Zap className="w-5 h-5 text-white" />
+                <span className="text-xs font-medium text-white">Fall</span>
+              </button>
+              <button
+                onClick={simulateLocation}
+                className="flex flex-col items-center gap-1 p-3 bg-gray-800 dark:bg-gray-200 hover:bg-gray-700 dark:hover:bg-gray-300 rounded-xl transition-all active:scale-95"
+              >
+                <Navigation className="w-5 h-5 text-white dark:text-black" />
+                <span className="text-xs font-medium text-white dark:text-black">Location</span>
+              </button>
+              <button
+                onClick={simulateEmergency}
+                className="flex flex-col items-center gap-1 p-3 bg-red-500 hover:bg-red-600 rounded-xl transition-all active:scale-95"
+              >
+                <AlertCircle className="w-5 h-5 text-white" />
+                <span className="text-xs font-medium text-white">Emergency</span>
+              </button>
+            </div>
+          </div>
+        )}
         
         {/* Language Selector */}
         <div className="relative">
@@ -636,66 +914,6 @@ function Patient() {
             EMERGENCY
           </span>
         </button>
-
-        {/* Speech Controls */}
-        <div className="flex gap-3">
-          {!isListening ? (
-            <button
-              onClick={handleStartListening}
-              className="btn-primary flex-1 flex items-center justify-center gap-2"
-            >
-              <Mic className="w-5 h-5" />
-              <span>Start Speaking</span>
-            </button>
-          ) : (
-            <button
-              onClick={handleStopListening}
-              className="btn-secondary flex-1 flex items-center justify-center gap-2"
-            >
-              <MicOff className="w-5 h-5" />
-              <span>Stop</span>
-            </button>
-          )}
-          
-          <button
-            onClick={handleClear}
-            className="btn-secondary px-4"
-          >
-            <Trash2 className="w-5 h-5" />
-          </button>
-
-          <button
-            onClick={handleSpeak}
-            disabled={!transcript || isSpeaking}
-            className="btn-secondary px-4 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Volume2 className={`w-5 h-5 ${isSpeaking ? 'animate-pulse' : ''}`} />
-          </button>
-        </div>
-
-        {/* Listening Indicator */}
-        {isListening && (
-          <div className="flex items-center justify-center gap-2 py-2">
-            <div className="w-3 h-3 bg-black dark:bg-white rounded-full animate-pulse" />
-            <span className="text-sm font-medium text-gray-600 dark:text-gray-400">
-              Listening...
-            </span>
-          </div>
-        )}
-
-        {/* Transcript Container */}
-        <div className="flex-1">
-          <h3 className="text-base font-semibold text-gray-900 dark:text-white mb-3">
-            Your Speech
-          </h3>
-          <div className="card p-4 min-h-[150px]">
-            <p className={`text-lg leading-relaxed ${
-              transcript ? 'text-gray-900 dark:text-white' : 'text-gray-400 dark:text-gray-500'
-            }`}>
-              {transcript || 'Start speaking to see your text here...'}
-            </p>
-          </div>
-        </div>
 
         {/* Location Info */}
         {location && (

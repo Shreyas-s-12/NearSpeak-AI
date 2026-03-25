@@ -8,7 +8,11 @@ import {
   Bell, 
   AlertTriangle,
   User,
-  Cloud
+  Cloud,
+  Mic,
+  Trash2,
+  Play,
+  StopCircle
 } from 'lucide-react';
 import { getIndianLanguages, getInternationalLanguages } from '../utils/language';
 
@@ -19,12 +23,22 @@ function Settings() {
   const [settings, setSettings] = useState({
     language: localStorage.getItem('language') || 'en-US',
     voice: localStorage.getItem('voice') || 'female',
+    tone: localStorage.getItem('tone') || 'calm',
     autoDispatch: localStorage.getItem('autoDispatch') === 'true',
     emergencyTimeout: parseInt(localStorage.getItem('emergencyTimeout')) || 60,
     autoTrigger: localStorage.getItem('autoTrigger') === 'true',
     autoTriggerTimeout: parseInt(localStorage.getItem('autoTriggerTimeout')) || 20,
     useGoogleCloudTTS: localStorage.getItem('useGoogleCloudTTS') === 'true'
   });
+  
+  // Voice recording state
+  const [recordings, setRecordings] = useState(() => {
+    const saved = localStorage.getItem('voiceRecordings');
+    return saved ? JSON.parse(saved) : {};
+  });
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingPhrase, setRecordingPhrase] = useState('');
+  const [mediaRecorder, setMediaRecorder] = useState(null);
   
   const [showLanguageDropdown, setShowLanguageDropdown] = useState(false);
   const [showTimeoutDropdown, setShowTimeoutDropdown] = useState(false);
@@ -39,12 +53,64 @@ function Settings() {
   useEffect(() => {
     localStorage.setItem('language', settings.language);
     localStorage.setItem('voice', settings.voice);
+    localStorage.setItem('tone', settings.tone);
     localStorage.setItem('autoDispatch', settings.autoDispatch);
     localStorage.setItem('emergencyTimeout', settings.emergencyTimeout);
     localStorage.setItem('autoTrigger', settings.autoTrigger);
     localStorage.setItem('autoTriggerTimeout', settings.autoTriggerTimeout);
     localStorage.setItem('useGoogleCloudTTS', settings.useGoogleCloudTTS);
   }, [settings]);
+
+  // Save recordings to localStorage
+  useEffect(() => {
+    localStorage.setItem('voiceRecordings', JSON.stringify(recordings));
+  }, [recordings]);
+
+  // Recording functions
+  const startRecording = async (phrase) => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      const chunks = [];
+      
+      recorder.ondataavailable = (e) => chunks.push(e.data);
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: 'audio/webm' });
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          setRecordings(prev => ({
+            ...prev,
+            [phrase]: reader.result
+          }));
+        };
+        reader.readAsDataURL(blob);
+        stream.getTracks().forEach(track => track.stop());
+      };
+      
+      recorder.start();
+      setMediaRecorder(recorder);
+      setIsRecording(true);
+      setRecordingPhrase(phrase);
+    } catch (error) {
+      console.error('Error starting recording:', error);
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      mediaRecorder.stop();
+      setIsRecording(false);
+      setRecordingPhrase('');
+    }
+  };
+
+  const deleteRecording = (phrase) => {
+    setRecordings(prev => {
+      const updated = { ...prev };
+      delete updated[phrase];
+      return updated;
+    });
+  };
 
   const handleGenerateNewSessionId = () => {
     const newSessionId = Math.random().toString(36).substring(2, 10).toUpperCase();
@@ -187,10 +253,10 @@ function Settings() {
               <Volume2 className="w-5 h-5 text-gray-900 dark:text-white" />
             </div>
             <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
-              Voice
+              Voice Profile
             </h3>
           </div>
-          <div className="flex gap-3">
+          <div className="flex gap-3 mb-4">
             <button
               onClick={() => setSettings({ ...settings, voice: 'male' })}
               className={`flex-1 py-3 rounded-xl border-2 transition-colors ${
@@ -212,6 +278,93 @@ function Settings() {
               Female
             </button>
           </div>
+          
+          {/* Tone Selection */}
+          <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">Tone</p>
+          <div className="flex gap-3">
+            <button
+              onClick={() => setSettings({ ...settings, tone: 'calm' })}
+              className={`flex-1 py-3 rounded-xl border-2 transition-colors ${
+                settings.tone === 'calm'
+                  ? 'bg-black dark:bg-white text-white dark:text-black border-black dark:border-white'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
+              }`}
+            >
+              Calm
+            </button>
+            <button
+              onClick={() => setSettings({ ...settings, tone: 'urgent' })}
+              className={`flex-1 py-3 rounded-xl border-2 transition-colors ${
+                settings.tone === 'urgent'
+                  ? 'bg-black dark:bg-white text-white dark:text-black border-black dark:border-white'
+                  : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
+              }`}
+            >
+              Urgent
+            </button>
+          </div>
+        </div>
+
+        {/* Custom Voice Recording */}
+        <div className="card p-5">
+          <div className="flex items-center gap-3 mb-4">
+            <div className="p-2 bg-gray-100 dark:bg-gray-800 rounded-xl">
+              <Mic className="w-5 h-5 text-gray-900 dark:text-white" />
+            </div>
+            <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+              Custom Voice Recordings
+            </h3>
+          </div>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+            Record your own voice for specific phrases. Recorded phrases will play instead of TTS.
+          </p>
+          
+          {/* Common phrases to record */}
+          {['Help me', 'I need water', 'Call doctor', 'Thank you', 'I am okay'].map(phrase => (
+            <div key={phrase} className="flex items-center justify-between py-3 border-b border-gray-200 dark:border-gray-700 last:border-0">
+              <span className="text-gray-900 dark:text-white">{phrase}</span>
+              <div className="flex items-center gap-2">
+                {recordings[phrase] ? (
+                  <>
+                    <button
+                      onClick={() => {
+                        const audio = new Audio(recordings[phrase]);
+                        audio.play();
+                      }}
+                      className="p-2 text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+                    >
+                      <Play className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => deleteRecording(phrase)}
+                      className="p-2 text-red-500 hover:text-red-700"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => isRecording ? stopRecording() : startRecording(phrase)}
+                    className={`px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                      isRecording && recordingPhrase === phrase
+                        ? 'bg-red-500 text-white'
+                        : 'bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-white'
+                    }`}
+                  >
+                    {isRecording && recordingPhrase === phrase ? (
+                      <span className="flex items-center gap-1">
+                        <StopCircle className="w-3 h-3" /> Stop
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1">
+                        <Mic className="w-3 h-3" /> Record
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
 
         {/* Google Cloud TTS Toggle */}

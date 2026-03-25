@@ -139,14 +139,32 @@ export function getVoiceDebugInfo(languageCode, gender) {
 }
 
 /**
- * Speak text with proper voice selection
+ * Speak text with proper voice selection and tone
  * @param {string} text - Text to speak
  * @param {string} languageCode - Language code
  * @param {string} gender - 'male' or 'female'
+ * @param {string} tone - 'calm' or 'urgent'
+ * @param {Object} recordings - Custom recordings object
  * @param {Object} callbacks - { onStart, onEnd, onError }
  * @returns {SpeechSynthesisUtterance|null}
  */
-export function speakText(text, languageCode = 'en-US', gender = 'female', callbacks = {}) {
+export function speakText(text, languageCode = 'en-US', gender = 'female', tone = 'calm', recordings = null, callbacks = {}) {
+  // Check for recording first (playback priority)
+  if (recordings && typeof recordings === 'object') {
+    const recordingKey = Object.keys(recordings).find(key => 
+      text.toLowerCase().includes(key.toLowerCase())
+    );
+    if (recordingKey && recordings[recordingKey]) {
+      console.log('Playing recorded voice for:', recordingKey);
+      const audio = new Audio(recordings[recordingKey]);
+      audio.onplay = () => callbacks.onStart?.();
+      audio.onended = () => callbacks.onEnd?.();
+      audio.onerror = (e) => callbacks.onError?.(e);
+      audio.play();
+      return null;
+    }
+  }
+
   if (!('speechSynthesis' in window)) {
     console.error('Speech synthesis not supported');
     callbacks.onError?.('Speech synthesis not supported');
@@ -165,9 +183,16 @@ export function speakText(text, languageCode = 'en-US', gender = 'female', callb
     utterance.voice = voice;
   }
 
-  // Configure speech parameters
-  utterance.rate = 0.9;
-  utterance.pitch = gender === 'female' ? 1.1 : 0.9;
+  // Configure speech parameters based on tone
+  // Tone affects pitch and rate
+  const toneSettings = {
+    calm: { rate: 0.85, pitch: gender === 'female' ? 1.0 : 0.9 },
+    urgent: { rate: 1.1, pitch: gender === 'female' ? 1.2 : 1.1 }
+  };
+  
+  const settings = toneSettings[tone] || toneSettings.calm;
+  utterance.rate = settings.rate;
+  utterance.pitch = settings.pitch;
   utterance.volume = 1;
 
   // Event handlers

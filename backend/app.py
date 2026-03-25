@@ -31,6 +31,31 @@ IMPORTANT:
 import sys
 import os
 import base64
+import json
+from datetime import datetime
+
+# Load environment variables from .env file
+try:
+    from dotenv import load_dotenv
+    # Load from backend/.env specifically
+    load_dotenv(os.path.join(os.path.dirname(__file__), '.env'))
+except ImportError:
+    print("WARNING: python-dotenv not installed. Run: pip install python-dotenv")
+    # Fallback: try to read .env manually
+    env_path = os.path.join(os.path.dirname(__file__), '.env')
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, 'r') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#') and '=' in line:
+                        key, value = line.split('=', 1)
+                        os.environ[key.strip()] = value.strip()
+        except Exception:
+            pass
+
+# Google TTS API Key
+GOOGLE_TTS_API_KEY = os.environ.get('GOOGLE_TTS_API_KEY', '')
 
 # ============================================================================
 # CREDENTIALS CONFIGURATION - See documentation above
@@ -46,12 +71,8 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 
 # Import Google TTS libraries
-try:
-    from google.cloud import texttospeech
-    GOOGLE_TTS_AVAILABLE = True
-except ImportError:
-    GOOGLE_TTS_AVAILABLE = False
-    print("WARNING: google-cloud-texttospeech not installed. Run: pip install google-cloud-texttospeech")
+import requests
+GOOGLE_TTS_AVAILABLE = True
 
 from utils.logic import process_speech, create_session, join_session, send_message
 
@@ -60,6 +81,12 @@ CORS(app)
 
 # In-memory storage for sessions (replace with database in production)
 sessions = {}
+
+# In-memory storage for live locations
+locations = {}
+
+# In-memory storage for emergencies
+emergencies = {}
 
 # =============================================================================
 # VOICE MAPPING CONFIGURATION
@@ -145,21 +172,18 @@ def get_voice_config(language, gender):
 
 def check_credentials():
     """
-    Check if Google credentials are properly configured.
+    Check if Google TTS API key is properly configured.
     
     Returns:
         tuple: (is_configured: bool, error_message: str or None)
     """
     if not GOOGLE_TTS_AVAILABLE:
-        return False, "Google TTS library not installed"
+        return False, "Google TTS library not available"
     
-    cred_path = os.environ.get('GOOGLE_APPLICATION_CREDENTIALS')
+    api_key = os.environ.get('GOOGLE_TTS_API_KEY')
     
-    if not cred_path:
-        return False, "Google credentials not configured. Set GOOGLE_APPLICATION_CREDENTIALS environment variable or see documentation in app.py"
-    
-    if not os.path.exists(cred_path):
-        return False, f"Credentials file not found: {cred_path}"
+    if not api_key:
+        return False, "Google TTS API key not configured. Set GOOGLE_TTS_API_KEY environment variable in backend/.env"
     
     return True, None
 
@@ -208,7 +232,7 @@ def text_to_speech_endpoint():
     # Check if Google TTS is available
     if not GOOGLE_TTS_AVAILABLE:
         return jsonify({
-            'error': 'Google TTS not available. Install: pip install google-cloud-texttospeech'
+            'error': 'Google TTS not available.'
         }), 500
     
     # Check credentials
@@ -233,38 +257,47 @@ def text_to_speech_endpoint():
     voice_config = get_voice_config(language, gender)
     
     try:
-        # Initialize Google TTS client
-        client = texttospeech.TextToSpeechClient()
+        # Get API key
+        api_key = os.environ.get('GOOGLE_TTS_API_KEY')
         
-        # Set the text input
-        synthesis_input = texttospeech.SynthesisInput(text=text)
+        # Use Google Cloud TTS REST API
+        url = f"https://texttospeech.googleapis.com/v1/text:synthesize?key={api_key}"
         
-        # Configure voice parameters
-        voice = texttospeech.VoiceSelectionParams(
-            language_code=voice_config['language_code'],
-            name=voice_config['voice_name']
-        )
+        # Prepare request body
+        request_body = {
+            "input": {"text": text},
+            "voice": {
+                "languageCode": voice_config['language_code'],
+                "name": voice_config['voice_name']
+            },
+            "audioConfig": {
+                "audioEncoding": "MP3"
+            }
+        }
         
-        # Configure audio output (MP3)
-        audio_config = texttospeech.AudioConfig(
-            audio_encoding=texttospeech.AudioEncoding.MP3
-        )
+        # Make API call
+        response = requests.post(url, json=request_body)
         
-        # Generate speech
-        response = client.synthesize_speech(
-            input=synthesis_input,
-            voice=voice,
-            audio_config=audio_config
-        )
+        if response.status_code != 200:
+            return jsonify({
+                'error': f'TTS API error: {response.text}'
+            }), 500
         
-        # Encode audio to base64
-        audio_base64 = base64.b64encode(response.audio_content).decode('utf-8')
+        result = response.json()
         
-        return jsonify({
-            'audio': audio_base64,
-            'language': voice_config['language_code'],
-            'voice': voice_config['voice_name']
-        })
+        if 'audioContent' in result:
+            # Audio content is base64 encoded
+            audio_base64 = result['audioContent']
+            
+            return jsonify({
+                'audio': audio_base64,
+                'language': voice_config['language_code'],
+                'voice': voice_config['voice_name']
+            })
+        else:
+            return jsonify({
+                'error': 'No audio content returned from TTS API'
+            }), 500
         
     except Exception as e:
         return jsonify({
@@ -327,6 +360,172 @@ def get_messages_endpoint(session_id):
         return jsonify({'error': 'Session not found'}), 404
     
     return jsonify({'messages': sessions[session_id]['messages']})
+
+
+# =============================================================================
+# LOCATION TRACKING ENDPOINTS
+# =============================================================================
+
+@app.route('/api/location', methods=['POST'])
+def update_location_endpoint():
+    """
+    Update location for a session.
+    
+    Input JSON:
+    {
+        "sessionId": "ABC123",
+        "latitude": 12.9716,
+        "longitude": 77.5946
+    }
+    
+    Returns:
+    {
+        "success": true,
+        "message": "Location updated"
+    }
+    """
+    data = request.json
+    session_id = data.get('sessionId', '').strip()
+    latitude = data.get('latitude')
+    longitude = data.get('longitude')
+    
+    if not session_id:
+        return jsonify({'error': 'No session ID provided'}), 400
+    
+    if latitude is None or longitude is None:
+        return jsonify({'error': 'Latitude and longitude required'}), 400
+    
+    # Store location in memory
+    locations[session_id] = {
+        'lat': float(latitude),
+        'lng': float(longitude),
+        'timestamp': datetime.now().isoformat()
+    }
+    
+    return jsonify({
+        'success': True,
+        'message': 'Location updated'
+    })
+
+
+@app.route('/api/location/<session_id>', methods=['GET'])
+def get_location_endpoint(session_id):
+    """
+    Get latest location for a session.
+    
+    Returns:
+    {
+        "lat": 12.9716,
+        "lng": 77.5946,
+        "timestamp": "2024-01-01T12:00:00"
+    }
+    """
+    if session_id not in locations:
+        return jsonify({'error': 'Location not available'}), 404
+    
+    return jsonify(locations[session_id])
+
+
+# =============================================================================
+# EMERGENCY / FALL DETECTION ENDPOINTS
+# =============================================================================
+
+@app.route('/api/emergency', methods=['POST'])
+def trigger_emergency_endpoint():
+    """
+    Trigger an emergency alert (e.g., fall detected).
+    
+    Input JSON:
+    {
+        "sessionId": "ABC123",
+        "type": "fall_detected",
+        "message": "Fall detected - possible emergency",
+        "location": {
+            "lat": 12.9716,
+            "lng": 77.5946
+        }
+    }
+    
+    Returns:
+    {
+        "success": true,
+        "emergencyId": "uuid"
+    }
+    """
+    data = request.json
+    session_id = data.get('sessionId', '').strip()
+    emergency_type = data.get('type', 'manual')
+    message = data.get('message', 'Emergency alert triggered')
+    location_data = data.get('location')
+    
+    if not session_id:
+        return jsonify({'error': 'No session ID provided'}), 400
+    
+    # Create emergency record
+    import uuid
+    emergency_id = str(uuid.uuid4())
+    
+    emergency = {
+        'id': emergency_id,
+        'sessionId': session_id,
+        'type': emergency_type,
+        'message': message,
+        'location': location_data,
+        'timestamp': datetime.now().isoformat(),
+        'acknowledged': False
+    }
+    
+    # Store emergency
+    if session_id not in emergencies:
+        emergencies[session_id] = []
+    emergencies[session_id].append(emergency)
+    
+    return jsonify({
+        'success': True,
+        'emergencyId': emergency_id,
+        'message': 'Emergency alert sent'
+    })
+
+
+@app.route('/api/emergency/<session_id>', methods=['GET'])
+def get_emergencies_endpoint(session_id):
+    """
+    Get all emergencies for a session.
+    
+    Returns:
+    {
+        "emergencies": [
+            {
+                "id": "uuid",
+                "type": "fall_detected",
+                "message": "...",
+                "timestamp": "...",
+                "acknowledged": false
+            }
+        ]
+    }
+    """
+    if session_id not in emergencies:
+        return jsonify({'emergencies': []})
+    
+    return jsonify({'emergencies': emergencies[session_id]})
+
+
+@app.route('/api/emergency/<session_id>/<emergency_id>/acknowledge', methods=['POST'])
+def acknowledge_emergency_endpoint(session_id, emergency_id):
+    """
+    Acknowledge an emergency alert.
+    """
+    if session_id not in emergencies:
+        return jsonify({'error': 'No emergencies found'}), 404
+    
+    for emergency in emergencies[session_id]:
+        if emergency['id'] == emergency_id:
+            emergency['acknowledged'] = True
+            emergency['acknowledgedAt'] = datetime.now().isoformat()
+            return jsonify({'success': True})
+    
+    return jsonify({'error': 'Emergency not found'}), 404
 
 
 if __name__ == '__main__':

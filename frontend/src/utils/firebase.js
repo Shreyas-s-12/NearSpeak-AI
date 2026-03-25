@@ -1,5 +1,5 @@
 // Firebase configuration for NearSpeak
-// Import the functions you need from the SDKs you need
+// Uses environment variables for configuration
 
 import { initializeApp } from "firebase/app";
 import { 
@@ -21,15 +21,15 @@ import {
 } from "firebase/firestore";
 
 // Your web app's Firebase configuration
-// Using the configuration you provided
+// Uses environment variables from .env file
 const firebaseConfig = {
-  apiKey: "AIzaSyC3UnLwQTqAcjUrxiqYj7E-edYR2jGuUbY",
-  authDomain: "nearspeak-e1e67.firebaseapp.com",
-  projectId: "nearspeak-e1e67",
-  storageBucket: "nearspeak-e1e67.firebasestorage.app",
-  messagingSenderId: "535817910144",
-  appId: "1:535817910144:web:1f2ebf519a40784ef87365",
-  measurementId: "G-KSDSNFVEJ9"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "demo_api_key",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "demo_project.firebaseapp.com",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "demo_project",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "demo_project.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "000000000000",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:000000000000:web:00000000000000",
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || "G-XXXXXXXXXX"
 };
 
 // Initialize Firebase

@@ -18,6 +18,9 @@ ENV/
 # Environment files
 .env
 .env.local
+.env.*
+backend/.env
+frontend/.env
 
 # Google Credentials - NEVER commit this!
 credentials.json
