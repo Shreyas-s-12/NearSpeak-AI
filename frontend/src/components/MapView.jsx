@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { MapPin, AlertCircle } from 'lucide-react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { MapPin, AlertCircle, RefreshCw } from 'lucide-react';
 
 // =============================================================================
 // CONFIGURATION
@@ -13,6 +13,10 @@ const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
 let isScriptLoaded = false;
 let isLoadingScript = false;
 
+// Retry configuration
+const MAX_RETRIES = 3;
+const RETRY_DELAY = 1000;
+
 /**
  * MapView Component
  * Displays a Google Map centered on the provided coordinates
@@ -24,12 +28,52 @@ function MapView({ latitude, longitude }) {
   const mapRef = useRef(null);
   const [mapError, setMapError] = useState(null);
   const [isMapLoaded, setIsMapLoaded] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const retryTimeoutRef = useRef(null);
+
+  // Retry loading the map
+  const retryLoadMap = useCallback(() => {
+    if (retryCount >= MAX_RETRIES) {
+      setMapError('Map unavailable after multiple attempts. Please refresh the page or try again later.');
+      return;
+    }
+
+    setIsRetrying(true);
+    const nextRetry = retryCount + 1;
+    setRetryCount(nextRetry);
+
+    // Reset script state to allow retry
+    isScriptLoaded = false;
+    isLoadingScript = false;
+
+    // Clear any existing map
+    if (mapRef.current) {
+      mapRef.current.innerHTML = '';
+    }
+
+    retryTimeoutRef.current = setTimeout(() => {
+      setMapError(null);
+      setIsMapLoaded(false);
+      setIsRetrying(false);
+      // Trigger reload by calling the effect
+    }, RETRY_DELAY);
+  }, [retryCount]);
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Load Google Maps script dynamically
   useEffect(() => {
     // Check if API key is set (not empty)
     if (!GOOGLE_MAPS_API_KEY) {
-      setMapError('Map cannot be loaded - API key not configured');
+      setMapError('Map unavailable - API key not configured');
       return;
     }
 
@@ -44,10 +88,19 @@ function MapView({ latitude, longitude }) {
 
     // If script is currently loading, wait for it
     if (isLoadingScript) {
+      const maxWaitTime = 10000; // 10 seconds max wait
+      const startTime = Date.now();
+      
       const checkScript = setInterval(() => {
         if (isScriptLoaded && window.google && window.google.maps) {
           clearInterval(checkScript);
           initializeMap();
+        } else if (Date.now() - startTime > maxWaitTime) {
+          clearInterval(checkScript);
+          // If wait timed out, try to load again
+          if (!isScriptLoaded) {
+            setMapError('Map unavailable - loading timeout. Please refresh.');
+          }
         }
       }, 100);
       return () => clearInterval(checkScript);
@@ -66,9 +119,19 @@ function MapView({ latitude, longitude }) {
       initializeMap();
     };
     
-    script.onerror = () => {
+    script.onerror = (error) => {
       isLoadingScript = false;
-      setMapError('Failed to load Google Maps');
+      console.error('Google Maps script failed to load:', error);
+      
+      // Check for specific browser-related errors
+      const isChrome = /Chrome/.test(navigator.userAgent) && /Google Inc/.test(navigator.vendor);
+      
+      if (isChrome) {
+        // Chrome-specific: might be due to API restrictions or network issues
+        setMapError('Map unavailable in Chrome. This may be due to API key restrictions. Please check the Google Cloud Console API restrictions.');
+      } else {
+        setMapError('Map unavailable - failed to load. Please try again.');
+      }
     };
     
     document.head.appendChild(script);
@@ -76,7 +139,7 @@ function MapView({ latitude, longitude }) {
     return () => {
       // Cleanup if needed
     };
-  }, []);
+  }, [retryCount]);
 
   const initializeMap = () => {
     if (!mapRef.current || !window.google || !window.google.maps) {
@@ -199,12 +262,22 @@ function MapView({ latitude, longitude }) {
     return (
       <div className="flex flex-col items-center justify-center p-4 bg-gray-100 dark:bg-gray-800 rounded-lg min-h-[200px]">
         <AlertCircle className="w-8 h-8 text-gray-500 dark:text-gray-400 mb-2" />
-        <p className="text-sm text-gray-600 dark:text-gray-400 text-center">
+        <p className="text-sm text-gray-600 dark:text-gray-400 text-center px-4">
           {mapError}
         </p>
         <p className="text-xs text-gray-500 dark:text-gray-500 mt-2 text-center">
-          Configure Google Maps API key in MapView.jsx
+          Coordinates: {latitude?.toFixed(6)}, {longitude?.toFixed(6)}
         </p>
+        {retryCount < MAX_RETRIES && (
+          <button
+            onClick={retryLoadMap}
+            disabled={isRetrying}
+            className="mt-3 flex items-center gap-2 px-4 py-2 text-sm bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 rounded-lg transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${isRetrying ? 'animate-spin' : ''}`} />
+            {isRetrying ? 'Retrying...' : `Retry (${MAX_RETRIES - retryCount} attempts left)`}
+          </button>
+        )}
       </div>
     );
   }
